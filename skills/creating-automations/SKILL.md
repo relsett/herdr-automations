@@ -39,6 +39,7 @@ automations:
     timeout_minutes: 60           # optional, default 60
     catch_up_minutes: 120         # optional: how late a sleep-delayed run may start; -1 never
     # disabled: true              # keep the entry, stop scheduling it
+    # gate: scripts/check           # shell check in repo: 0 runs (output joins the prompt), 1 skips, else fails
 ```
 
 Instead of `prompt`, an entry may delegate to a herdr-workflows workflow:

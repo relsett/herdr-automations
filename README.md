@@ -178,6 +178,8 @@ automations:
     timeout_minutes: 60           # optional bound on the run
     catch_up_minutes: 120         # how late a sleep-delayed run may still start; -1 never
     disabled: true                # optional: keep it, don't schedule it
+    gate: scripts/anything-new    # optional (fork): run in repo first; exit 0 runs with its output
+                                  # appended to the prompt, 1 skips, other codes fail
 ```
 
 

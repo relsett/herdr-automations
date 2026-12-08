@@ -302,3 +302,15 @@ func TestExistingWorkspaceSurvivesConfigRoundTrip(t *testing.T) {
 		t.Fatalf("existing workspace was lost on save: %+v", a)
 	}
 }
+
+func TestGateNeedsAPrompt(t *testing.T) {
+	a := Automation{Name: "x", Cron: "@daily", Repo: "/r", Workflow: "w", Gate: "true"}
+	a.applyDefaults()
+	if err := a.validate(); err == nil {
+		t.Error("gate with a workflow validated")
+	}
+	a.Workflow, a.Prompt = "", "go"
+	if err := a.validate(); err != nil {
+		t.Error(err)
+	}
+}

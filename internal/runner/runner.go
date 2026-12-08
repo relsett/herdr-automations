@@ -6,9 +6,12 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,15 +28,19 @@ type Runner struct {
 	host     host.Host
 	notifier *notify.Notifier
 	inFlight sync.Map
+	// gate runs an automation's gate command; a field so tests need no shell.
+	gate func(a config.Automation, timeout time.Duration) (string, int, error)
 }
 
 // New returns a Runner that works through h. Its notifier is nil, so it stays
 // silent — the board and the CLI's `run` build one this way on purpose (see
 // runner.record).
-func New(h host.Host) *Runner { return &Runner{host: h} }
+func New(h host.Host) *Runner { return &Runner{host: h, gate: shellGate} }
 
 // NewWith returns a Runner that also toasts through n.
-func NewWith(h host.Host, n *notify.Notifier) *Runner { return &Runner{host: h, notifier: n} }
+func NewWith(h host.Host, n *notify.Notifier) *Runner {
+	return &Runner{host: h, notifier: n, gate: shellGate}
+}
 
 // Default returns a Runner driving the real Herdr.
 func Default() *Runner { return New(host.New()) }
@@ -59,6 +66,24 @@ func (r *Runner) Run(a config.Automation, trigger history.Trigger) error {
 	defer r.inFlight.Delete(a.Name)
 
 	id := history.NewID(a.Name, "")
+	if a.Gate != "" {
+		out, code, err := r.gate(a, gateTimeout)
+		switch {
+		case err != nil:
+			r.record(id, a.Name, trigger, history.StatusFailed, host.Session{}, "gate: "+err.Error())
+			return fmt.Errorf("%s: gate: %w", a.Name, err)
+		case code == 1:
+			r.record(id, a.Name, trigger, history.StatusSkipped, host.Session{}, gateReason(out))
+			return nil
+		case code != 0:
+			msg := fmt.Sprintf("gate exited %d: %s", code, gateReason(out))
+			r.record(id, a.Name, trigger, history.StatusFailed, host.Session{}, msg)
+			return fmt.Errorf("%s: %s", a.Name, msg)
+		}
+		if out = strings.TrimSpace(out); out != "" {
+			a.Prompt = strings.TrimRight(a.Prompt, "\n") + "\n\n" + out + "\n"
+		}
+	}
 	r.record(id, a.Name, trigger, history.StatusScheduled, host.Session{}, "")
 
 	session, err := r.host.Provision(a)
@@ -99,4 +124,40 @@ func (r *Runner) record(id, name string, trigger history.Trigger, st history.Sta
 		log.Printf("history append failed: %v", err)
 	}
 	r.notifier.Outcome(name, st, errMsg)
+}
+
+// gateTimeout bounds a gate command: it is meant to be a quick check, and a
+// hung one must not hold the automation's in-flight slot forever.
+const gateTimeout = 5 * time.Minute
+
+// shellGate runs the gate with sh in the automation's repo. Its exit code is
+// returned as is; err is reserved for a command that could not run or ran out
+// of time.
+func shellGate(a config.Automation, timeout time.Duration) (string, int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", a.Gate)
+	cmd.Dir = a.Repo
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return string(out), -1, fmt.Errorf("timed out after %s", timeout)
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return string(out), exit.ExitCode(), nil
+	}
+	if err != nil {
+		return string(out), -1, err
+	}
+	return string(out), 0, nil
+}
+
+// gateReason is the last line the gate printed, or a plain default: enough for
+// the board to say why a run did not happen.
+func gateReason(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
+		return last
+	}
+	return "gate: nothing to do"
 }

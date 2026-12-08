@@ -71,6 +71,11 @@ type Automation struct {
 	CatchUpMinutes int `yaml:"catch_up_minutes,omitempty"`
 	// Disabled keeps the entry in the file but out of the scheduler.
 	Disabled bool `yaml:"disabled,omitempty"`
+	// Gate is a shell command run in Repo before each run: exit 0 runs the
+	// automation with the command's output appended to the prompt, exit 1
+	// skips it, anything else fails it. Cheap deterministic checks ("is there
+	// anything new?") decide whether an expensive agent run is worth starting.
+	Gate string `yaml:"gate,omitempty"`
 
 	// Line is where this entry starts in automations.yaml, 1-based, so an
 	// editor can be opened right at it. Set by Load, never written back.
@@ -144,6 +149,9 @@ func (a *Automation) validate() error {
 	}
 	if (a.Prompt == "") == (a.Workflow == "") {
 		return fmt.Errorf("%s: exactly one of prompt or workflow is required", a.Name)
+	}
+	if a.Gate != "" && a.Workflow != "" {
+		return fmt.Errorf("%s: gate works with prompt, not workflow", a.Name)
 	}
 	if a.Workspace != WorkspaceWorktree && a.Workspace != WorkspaceRoot && a.Workspace != WorkspaceExisting {
 		return fmt.Errorf("%s: workspace must be worktree, root or existing, got %q", a.Name, a.Workspace)

@@ -306,3 +306,69 @@ func TestStatusForSeparatesACancellationFromAFailure(t *testing.T) {
 		t.Errorf("a real failure recorded as %q, want failed", got)
 	}
 }
+
+func gated(t *testing.T, gate string) config.Automation {
+	a := automation()
+	a.Repo = t.TempDir()
+	a.Gate = gate
+	return a
+}
+
+func TestRunSkipsWhenTheGateSaysNothingIsNew(t *testing.T) {
+	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
+	provisioned := false
+	h := &fakeHost{provision: func(config.Automation) (host.Session, error) {
+		provisioned = true
+		return host.Session{}, nil
+	}}
+
+	if err := New(h).Run(gated(t, "echo checked; echo nothing new; exit 1"), "cron"); err != nil {
+		t.Fatal(err)
+	}
+
+	if provisioned {
+		t.Error("a skipped run provisioned a workspace")
+	}
+	got := runs(t)
+	if len(got) != 1 || got[0].Status != history.StatusSkipped || got[0].Error != "nothing new" {
+		t.Errorf("want one skipped run saying why, got %+v", got)
+	}
+}
+
+func TestRunHandsTheGateOutputToTheAgent(t *testing.T) {
+	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
+	var prompt string
+	h := &fakeHost{do: func(_ host.Session, a config.Automation, _ time.Duration) error {
+		prompt = a.Prompt
+		return nil
+	}}
+
+	if err := New(h).Run(gated(t, "pwd >/dev/null && echo codex 0.175.0"), "cron"); err != nil {
+		t.Fatal(err)
+	}
+
+	if prompt != "go\n\ncodex 0.175.0\n" {
+		t.Errorf("prompt = %q", prompt)
+	}
+	if s := statuses(t, "triage"); len(s) == 0 || s[len(s)-1] != history.StatusDone {
+		t.Errorf("statuses = %v", s)
+	}
+}
+
+func TestRunFailsAndToastsWhenTheGateBreaks(t *testing.T) {
+	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
+	sink := &fakeSink{}
+
+	err := NewWith(&fakeHost{}, notify.With(sink)).Run(gated(t, "echo registry unreachable; exit 3"), "cron")
+
+	if err == nil {
+		t.Fatal("a broken gate was not an error")
+	}
+	got := runs(t)
+	if len(got) != 1 || got[0].Status != history.StatusFailed || !strings.Contains(got[0].Error, "registry unreachable") {
+		t.Errorf("want one failed run with the gate's words, got %+v", got)
+	}
+	if len(sink.titles) != 1 {
+		t.Errorf("toasts = %v, want one", sink.titles)
+	}
+}
